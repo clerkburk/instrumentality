@@ -12,6 +12,8 @@ import * as bs from "./base.ts"
 /** Subclass of {@link bs.InsErr} that represents an error thrown from this specific module of the library */
 export class Err extends bs.Err { override name = "Instrumentality-Road-Error" }
 export { Err as RoadError, Err as RdErr }
+/** Alias for the {@link Err} constructor. */
+export function err(...args: ConstructorParameters<typeof Err>): Err { return new Err(...args) }
 /** Represents the primitive/elementary road types in the file system that this module recognizes. */
 export type Primitives = typeof File | typeof Folder | typeof BlockDevice | typeof CharacterDevice | typeof SymbolicLink | typeof Fifo | typeof Socket
 /** Constructor type for a subclass of {@link Road}. */
@@ -35,7 +37,7 @@ export function resolveStat(statmode_: number): Primitives {
     case fsc.S_IFLNK: return SymbolicLink
     case fsc.S_IFIFO: return Fifo
     case fsc.S_IFSOCK: return Socket
-    default: throw new Err(`Unknown mode type ${statmode_} (statmode is most likely corrupted)`)
+    default: throw err(`Unknown mode type ${statmode_} (statmode is most likely corrupted)`)
   }
 }
 export { resolveStat as resStat }
@@ -56,7 +58,7 @@ export function resolveDirent(dirent_: fs.Dirent): Primitives {
   if (dirent_.isCharacterDevice()) return CharacterDevice
   if (dirent_.isFIFO()) return Fifo
   if (dirent_.isSocket()) return Socket
-  throw new Err(`Unknown dirent type for ${dirent_.name}`)
+  throw err(`Unknown dirent type for ${dirent_.name}`)
 }
 export { resolveDirent as resDirent }
 
@@ -71,7 +73,7 @@ export { resolveDirent as resDirent }
  * @remarks The map is initialized lazily when the first lock is created to minimize import-time side effects.
  * It's generally meant for read-only purposes. It's not advised to modify this map directly if there are built-in mechanisms that do the job for you as well.
  */
-export let lockedRoads: Map<string, Promise<void>> | null = null
+export let lockedRoads: Map<string, Promise<void>>
 
 
 
@@ -132,11 +134,11 @@ export abstract class Road {
   constructor(path_: string, typeCheck_: boolean|0|1) {
     this.pointsTo = normalize(path_)
     if (typeCheck_ && !this.checkSync(true))
-      throw new Err(`Type mismatch: '${this.isAt}'`)
+      throw err(`Type mismatch: '${this.isAt}'`)
   }
 
   /** @returns An instance of {@link Folder} representing the parent directory of the current road. */
-  parent(): Folder { return new Folder(ph.dirname(this.isAt), false) }
+  parent(): Folder { return folder(ph.dirname(this.isAt), false) }
   /**
    * An async generator that yields the ancestors of the current road, starting from its parent and moving up the directory tree until it reaches the root.
    * 
@@ -252,15 +254,15 @@ export abstract class RoadEdit extends Road {
   /** Are rename operations allowed? */
   renameable = true
   /** Assert that write operations are allowed. */
-  assertWrite(): void { if (!this.writable) throw new Err(`Road to '${this.isAt}' isn't writable.`) }
+  assertWrite(): void { if (!this.writable) throw err(`Road to '${this.isAt}' isn't writable.`) }
   /** Assert that move operations are allowed. */
-  assertMove(): void { if (!this.moveable) throw new Err(`Road to '${this.isAt}' isn't moveable.`) }
+  assertMove(): void { if (!this.moveable) throw err(`Road to '${this.isAt}' isn't moveable.`) }
   /** Assert that delete operations are allowed. */
-  assertDelete(): void { if (!this.deletable) throw new Err(`Road to '${this.isAt}' isn't deletable.`) }
+  assertDelete(): void { if (!this.deletable) throw err(`Road to '${this.isAt}' isn't deletable.`) }
   /** Assert that copy operations are allowed. */
-  assertCopy(): void { if (!this.copyable) throw new Err(`Road to '${this.isAt}' isn't copyable.`) }
+  assertCopy(): void { if (!this.copyable) throw err(`Road to '${this.isAt}' isn't copyable.`) }
   /** Assert that rename operations are allowed. */
-  assertRename(): void { if (!this.renameable) throw new Err(`Road to '${this.isAt}' isn't renameable.`) }
+  assertRename(): void { if (!this.renameable) throw err(`Road to '${this.isAt}' isn't renameable.`) }
 
   /**
    * Reserve a lock for the current road entry.
@@ -275,13 +277,13 @@ export abstract class RoadEdit extends Road {
     const isAt = this.isAt
     const previous = lockedRoads.get(this.isAt)
     if (!allowConcurrent && previous)
-      throw new Err(`Road to '${this.isAt}' is already locked.`)
+      throw err(`Road to '${this.isAt}' is already locked.`)
     lockedRoads.set(this.isAt, promise)
     return {
       [Symbol.dispose]: () => {
         resolve()
-        if (lockedRoads!.get(isAt) === promise)
-          lockedRoads!.delete(isAt)
+        if (lockedRoads.get(isAt) === promise)
+          lockedRoads.delete(isAt)
       },
       previous
     }
@@ -382,7 +384,7 @@ export abstract class RoadEdit extends Road {
   async rename$(newName_: string): Promise<void> {
     this.assertRename()
     if (newName_.includes('/') || newName_.includes('\\'))
-      throw new Error('New name cannot contain path separators.')
+      throw err('New name cannot contain path separators.')
     const newPath = this.parent().join(newName_)
     await fp.rename(this.isAt, newPath)
     this.pointsTo = newPath
@@ -391,6 +393,7 @@ export abstract class RoadEdit extends Road {
    * Renames the current entry to the specified new name.
    *
    * @param newName_ The new name for the current entry.
+   * @throws {Err} If the new name contains path separators.
    */
   async rename(newName_: string): Promise<void> {
     using _ = await this.lock()
@@ -400,7 +403,7 @@ export abstract class RoadEdit extends Road {
   renameSync$(newName_: string): void {
     this.assertRename()
     if (newName_.includes('/') || newName_.includes('\\'))
-      throw new Error('New name cannot contain path separators.')
+      throw err('New name cannot contain path separators.')
     const newPath = this.parent().join(newName_)
     fs.renameSync(this.isAt, newPath)
     this.pointsTo = newPath
@@ -435,13 +438,13 @@ export class File extends RoadEdit {
   static async mk(at_: string, data: string | Buffer = "") {
     try { await fp.access(at_, fsc.W_OK) }
     catch { await fp.writeFile(at_, data) }
-    return new File(at_, true)
+    return file(at_, true)
   }
   /** Synchronous version of {@link mk}. */
   static mkSync(at_: string, data: string | Buffer = "") {
     try { fs.accessSync(at_, fs.constants.W_OK) }
     catch { fs.writeFileSync(at_, data) }
-    return new File(at_, true)
+    return file(at_, true)
   }
 
   override duringLock<T>(cb_: (self: {
@@ -748,6 +751,10 @@ export class File extends RoadEdit {
 }
 
 
+/** Alias for the {@link File.mk} function. */
+export async function mkFile(...args: Parameters<typeof File.mk>): Promise<File> { return File.mk(...args) }
+/** Alias for the {@link File.mkSync} function. */
+export function mkFileSync(...args: Parameters<typeof File.mkSync>): File { return File.mkSync(...args) }
 /** Alias for the {@link File} constructor. */
 export function file(...args: ConstructorParameters<typeof File>): File { return new File(...args) }
 
@@ -769,13 +776,13 @@ export class Folder extends RoadEdit {
   static async mk(at_: string) {
     try { await fp.access(at_, fsc.W_OK) }
     catch { await fp.mkdir(at_, { recursive: true }) }
-    return new Folder(at_, false)
+    return folder(at_, false)
   }
   /** Sync version of {@link Folder.mk}. */
   static mkSync(at_: string) {
     try { fs.accessSync(at_, fsc.W_OK) }
     catch { fs.mkdirSync(at_, { recursive: true }) }
-    return new Folder(at_, false)
+    return folder(at_, false)
   }
 
   override async size(): Promise<number> {
@@ -989,25 +996,31 @@ export class Folder extends RoadEdit {
 }
 
 
+/** Alias for the {@link Folder.mk} function. */
+export async function mkFolder(...args: Parameters<typeof Folder.mk>): Promise<Folder> { return Folder.mk(...args) }
+export { mkFolder as mkDir, mkFolder as mkDirectory }
+/** Alias for the {@link Folder.mkSync} function. */
+export function mkFolderSync(...args: Parameters<typeof Folder.mkSync>): Folder { return Folder.mkSync(...args) }
+export { mkFolderSync as mkDirSync, mkFolderSync as mkDirectorySync }
 /** Alias for the {@link Folder} constructor */
 export function folder(...args: ConstructorParameters<typeof Folder>): Folder { return new Folder(...args) }
 /** Alias for the {@link Folder} constructor */
 export function dir(...args: ConstructorParameters<typeof Folder>): Folder { return new Folder(...args) }
 /** Alias for the {@link Folder} constructor */
 export function directory(...args: ConstructorParameters<typeof Folder>): Folder { return new Folder(...args) }
+export { Folder as Dir, Folder as Directory }
 
 
 /** @returns Returns the system root folder. */
-export function sysRoot() { return new Folder(ph.parse(process.cwd()).root, false) }
+export function sysRoot() { return folder(ph.parse(process.cwd()).root, false) }
 /** @returns Returns the user's home folder. */
-export function home() { return new Folder(os.homedir(), false) }
+export function home() { return folder(os.homedir(), false) }
 /** @returns Returns the system temporary folder. */
-export function tmp() { return new Folder(os.tmpdir(), false) }
+export function tmp() { return folder(os.tmpdir(), false) }
 /** @returns Returns the current working directory as a folder. */
-export function here() { return new Folder(process.cwd(), false) }
+export function here() { return folder(process.cwd(), false) }
 
 
-export { Folder as Dir, Folder as Directory }
 
 
 
@@ -1023,13 +1036,13 @@ export class SymbolicLink extends RoadEdit {
   static async mk(at_: string, target_: string | Road) {
     try { await fp.access(at_, fs.constants.F_OK) }
     catch { await fp.symlink(target_.toString(), at_) }
-    return new SymbolicLink(at_, false)
+    return symbolicLink(at_, false)
   }
   /** Sync version of {@link SymbolicLink.mk}. */
   static mkSync(at_: string, target_: string | Road) {
     try { fs.accessSync(at_, fs.constants.F_OK) }
     catch { fs.symlinkSync(target_.toString(), at_) }
-    return new SymbolicLink(at_, false)
+    return symbolicLink(at_, false)
   }
   
   override duringLock<T>(cb_: (self: {
@@ -1120,16 +1133,22 @@ export class SymbolicLink extends RoadEdit {
 export { SymbolicLink as Symlink }
 
 
+/** Alias for the {@link SymbolicLink.mk} function. */
+export async function mkSymbolicLink(...args: Parameters<typeof SymbolicLink.mk>): Promise<SymbolicLink> { return SymbolicLink.mk(...args) }
+export { mkSymbolicLink as mkSymlink }
+/** Alias for the {@link SymbolicLink.mkSync} function. */
+export function mkSymbolicLinkSync(...args: Parameters<typeof SymbolicLink.mkSync>): SymbolicLink { return SymbolicLink.mkSync(...args) }
+export { mkSymbolicLinkSync as mkSymlinkSync }
 /** Alias for the {@link SymbolicLink} constructor */
-export function symlink(...args: ConstructorParameters<typeof SymbolicLink>): SymbolicLink { return new SymbolicLink(...args) }
-export { symlink as symbolicLink }
+export function symbolicLink(...args: ConstructorParameters<typeof SymbolicLink>): SymbolicLink { return new SymbolicLink(...args) }
+export { symbolicLink as symlink }
 
 
 
 /** A system-level resource that is not subject to modification. One could say 'this road truly is *unusable*.' hehe */
 export abstract class UnusableRoad extends Road {
   /** Always `true` */
-  override isUnusable(): this is UnusableRoad { return true as const }
+override isUnusable(): this is UnusableRoad { return true as const }
 }
 export class BlockDevice extends UnusableRoad {
   async check(throwOnError_: boolean): Promise<boolean> { try { return (await fp.lstat(this.isAt)).isBlockDevice() } catch (e) { if (throwOnError_) throw e; return false } }

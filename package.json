@@ -5,7 +5,7 @@
     "url": "https://github.com/clerkburk/instrumentality.git"
   },
   "type": "module",
-  "version": "0.0.19",
+  "version": "0.0.20",
   "license": "MIT",
   "main": "./dist/base.js",
   "types": "./dist/base.d.ts",

@@ -1,6 +1,8 @@
 /** Subclass of {@link Error} that represents an error thrown from this library, providing a specific name for easier identification. */
 export class Err extends Error { override name = 'Instrumentality-Error' }
 export { Err as InsErr }
+/** Alias for the {@link Err} constructor. */
+export function err(...args: ConstructorParameters<typeof Err>): Err { return new Err(...args) }
 
 
 
@@ -17,7 +19,7 @@ export { Err as InsErr }
  */
 export async function retry<T>(fn_: () => T | PromiseLike<T>, maxAttempts_: number, cbErr_?: (err: unknown, remainingAttempts: number) => boolean | PromiseLike<boolean>): Promise<T> {
   if (!Number.isInteger(maxAttempts_) || maxAttempts_ < 1)
-    throw new Err("Max attempts isn't a positive integer")
+    throw err("Max attempts ain't a positive integer")
   while (true)
     try {
       return await fn_()
@@ -126,6 +128,7 @@ export class Benchmark {
 export { Benchmark as Bench, Benchmark as Timer, Benchmark as Stopwatch }
 /** Alias for creating a new Benchmark instance. */
 export function bench(...args: ConstructorParameters<typeof Benchmark>) { return new Benchmark(...args) }
+export { bench as benchmark, bench as timer, bench as stopwatch }
 
 
 
@@ -192,7 +195,6 @@ export function encode122(data_: ArrayLike<number>): string {
   let outIndex = 0
   let byteIndex = 0
   let bitIndex = 0
-
   function next7(): number | undefined {
     if (byteIndex >= data_.length)
       return undefined
@@ -208,7 +210,6 @@ export function encode122(data_: ArrayLike<number>): string {
     const tail = ((((0xff00 >>> bitIndex) & data_[byteIndex]!) & 0xff) >>> (8 - bitIndex))
     return head | tail
   }
-
   for (let value = next7(); value !== undefined; value = next7()) {
     const illegalIndex = BASE122_ILLEGAL_INDEX[value]
     if (illegalIndex === undefined)
@@ -236,7 +237,6 @@ export function decode122(base122_: string) {
   const out: number[] = []
   let current = 0
   let bitIndex = 0
-
   function push7(value_: number) {
     let bits = (value_ & 0b01111111) << 1
     current |= bits >>> bitIndex
@@ -248,7 +248,6 @@ export function decode122(base122_: string) {
     bits = (bits << (7 - bitIndex)) & 0xff
     current = bits
   }
-
   for (let i = 0; i < base122_.length; i++) {
     const code = base122_.charCodeAt(i)
     if (code <= 0x7f) {
@@ -259,10 +258,9 @@ export function decode122(base122_: string) {
     if (illegalIndex < BASE122_ILLEGAL.length)
       push7(BASE122_ILLEGAL[illegalIndex]!)
     else if (illegalIndex !== BASE122_SHORT)
-      throw new Err(`Invalid base-122 illegal index ${illegalIndex} at position ${i}`)
+      throw err(`Invalid base-122 illegal index ${illegalIndex} at position ${i}`)
     push7(code & 0b01111111)
   }
-
   return Uint8Array.from(out)
 }
 

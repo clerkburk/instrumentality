@@ -1,33 +1,32 @@
-/// <reference types="node" />
 import * as v from "vitest"
 import * as bs from "../src/base.ts"
 
 
 
 
-v.describe("InsErr", () => {
-  v.it("creates instances of InsErr and its subclasses with the correct properties", () => {
-    const error = new bs.InsErr("Something went wrong")
+v.describe("Err", () => {
+  v.it("creates instances of Err and its subclasses with the correct properties", () => {
+    const error = new bs.Err("Something went wrong")
 
     v.expect(error).toBeInstanceOf(Error)
-    v.expect(error).toBeInstanceOf(bs.InsErr)
+    v.expect(error).toBeInstanceOf(bs.Err)
     v.expect(error.name).toBe("Instrumentality-Error")
     v.expect(error.message).toBe("Something went wrong")
 
-    class CustomNamelessError extends bs.InsErr {}
+    class CustomNamelessError extends bs.Err {}
 
     const customError = new CustomNamelessError("Custom error message")
     v.expect(customError).toBeInstanceOf(Error)
-    v.expect(customError).toBeInstanceOf(bs.InsErr)
+    v.expect(customError).toBeInstanceOf(bs.Err)
     v.expect(customError).toBeInstanceOf(CustomNamelessError)
     v.expect(customError.name).toBe("Instrumentality-Error")
     v.expect(customError.message).toBe("Custom error message")
 
-    class CustomNamedError extends bs.InsErr { override name = "CustomNamedError" }
+    class CustomNamedError extends bs.Err { override name = "CustomNamedError" }
 
     const customNamedError = new CustomNamedError("Custom named error message")
     v.expect(customNamedError).toBeInstanceOf(Error)
-    v.expect(customNamedError).toBeInstanceOf(bs.InsErr)
+    v.expect(customNamedError).toBeInstanceOf(bs.Err)
     v.expect(customNamedError).toBeInstanceOf(CustomNamedError)
     v.expect(customNamedError.name).toBe("CustomNamedError")
     v.expect(customNamedError.message).toBe("Custom named error message")
@@ -36,8 +35,20 @@ v.describe("InsErr", () => {
 
 
 
+v.describe("err should do the EXACT same as the Err constructor", () => {
+  v.it("creates instances of Err with the correct properties", () => {
+    const error = bs.err("Something went wrong")
+    v.expect(error).toBeInstanceOf(Error)
+    v.expect(error).toBeInstanceOf(bs.Err)
+    v.expect(error.name).toBe("Instrumentality-Error")
+    v.expect(error.message).toBe("Something went wrong")
+  })
+})
+
+
+
 v.describe("retry", () => {
-  class Err extends bs.InsErr { override name = "RetryError" }
+  class Err extends bs.Err { override name = "RetryError" }
 
 
   v.it("retries a function the specified number of times", async () => {
@@ -260,6 +271,21 @@ v.describe("Benchmark", () => {
 
     v.expect(b.total).toBe(800)
     now.mockRestore()
+  })
+})
+
+
+v.describe("the benchmark alias functions", () => {
+  v.it("creates a new Benchmark instance using the alias functions", () => {
+    const b1 = bs.bench()
+    const b2 = bs.benchmark()
+    const b3 = bs.timer()
+    const b4 = bs.stopwatch()
+
+    v.expect(b1).toBeInstanceOf(bs.Benchmark)
+    v.expect(b2).toBeInstanceOf(bs.Benchmark)
+    v.expect(b3).toBeInstanceOf(bs.Benchmark)
+    v.expect(b4).toBeInstanceOf(bs.Benchmark)
   })
 })
 
