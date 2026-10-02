@@ -312,18 +312,18 @@ export async function gibberishify(data_: BufferSource | Blob) {
 /**
  * Decrypts data produced by {@link gibberishify}.
  * 
- * @param gibberish - The object containing the [12-byte IV + ciphertext] payload and the raw AES key.
+ * @param gibberish_ - The object containing the [12-byte IV + ciphertext] payload and the raw AES key.
  * @returns The decrypted raw ArrayBuffer.
  * @remarks It's highly recommended to only use this function with gibberish produced by {@link gibberishify}.
  */
-export async function degibberishify(gibberish: Awaited<ReturnType<typeof gibberishify>>): Promise<ArrayBuffer> {
-  const iv = gibberish.encryptedData.subarray(0, 12)
-  const ciphertext = gibberish.encryptedData.subarray(12)
+export async function degibberishify(gibberish_: Awaited<ReturnType<typeof gibberishify>>): Promise<ArrayBuffer> {
+  const iv = gibberish_.encryptedData.subarray(0, 12)
+  const ciphertext = gibberish_.encryptedData.subarray(12)
   return globalThis.crypto.subtle.decrypt(
     { name: 'AES-GCM', iv },
     await globalThis.crypto.subtle.importKey(
       'raw',
-      gibberish.key,
+      gibberish_.key,
       { name: 'AES-GCM' },
       false,
       ['decrypt']

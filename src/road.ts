@@ -15,7 +15,7 @@ export { Err as RoadError, Err as RdErr }
 /** Alias for the {@link Err} constructor. */
 export function err(...args: ConstructorParameters<typeof Err>): Err { return new Err(...args) }
 /** Represents the primitive/elementary road types in the file system that this module recognizes. */
-export type Primitives = typeof File | typeof Folder | typeof BlockDevice | typeof CharacterDevice | typeof SymbolicLink | typeof Fifo | typeof Socket
+export type Primitives = typeof File | typeof Folder | typeof BlockDevice | typeof CharacterDevice | typeof Symlink | typeof Fifo | typeof Socket
 /** Constructor type for a subclass of {@link Road}. */
 export type road_t<T extends Road> = new (...args_: ConstructorParameters<typeof Road>) => T
 
@@ -34,7 +34,7 @@ export function resolveStat(statmode_: number): Primitives {
     case fsc.S_IFDIR: return Folder
     case fsc.S_IFBLK: return BlockDevice
     case fsc.S_IFCHR: return CharacterDevice
-    case fsc.S_IFLNK: return SymbolicLink
+    case fsc.S_IFLNK: return Symlink
     case fsc.S_IFIFO: return Fifo
     case fsc.S_IFSOCK: return Socket
     default: throw err(`Unknown mode type ${statmode_} (statmode is most likely corrupted)`)
@@ -53,7 +53,7 @@ export function resolveDirent(dirent_: fs.Dirent): Primitives {
   // Order by likelihood: files/dicts are most common, followed by symbolic links
   if (dirent_.isFile()) return File
   if (dirent_.isDirectory()) return Folder
-  if (dirent_.isSymbolicLink()) return SymbolicLink
+  if (dirent_.isSymbolicLink()) return Symlink
   if (dirent_.isBlockDevice()) return BlockDevice
   if (dirent_.isCharacterDevice()) return CharacterDevice
   if (dirent_.isFIFO()) return Fifo
@@ -123,6 +123,8 @@ export abstract class Road {
   get depth() { return this.isAt.split(PH_SEP).length - 1 }
   /** Same as {@link isAt} but for compatibility with external APIs. */
   toString(): string { return this.isAt }
+  /** Defines the custom tag for Object.prototype.toString */
+  get [Symbol.toStringTag](): string { return this.constructor.name }
 
   /**
    * Creates a new instance of the Road class.
@@ -166,10 +168,9 @@ export abstract class Road {
   async untilAccessible(abs: AbortSignal, expectMode = fsc.F_OK, cb_?: (err: unknown) => unknown): Promise<void> {
     const watcher = fs.watch(this.isAt)
     try {
-      for await (const _ of on(watcher, 'change', { signal: abs })) {
+      for await (const _ of on(watcher, 'change', { signal: abs }))
         try { return await fp.access(this.isAt, expectMode) }
         catch(err: unknown) { await cb_?.(err) }
-      }
     }
     finally { watcher.close() }
   }
@@ -198,23 +199,15 @@ export abstract class Road {
   /** Type narrowing for {@link File} (similar to `instanceof` without unnecessary runtime checks). */
   isFile(): this is File { return false as const }
   /** Type narrowing for {@link Folder} (similar to `instanceof` without unnecessary runtime checks). */
-  isDir(): this is Folder { return false as const }
-  /** Type narrowing for {@link Folder} (similar to `instanceof` without unnecessary runtime checks). */
   isFolder(): this is Folder { return false as const }
   /** Type narrowing for {@link Folder} (similar to `instanceof` without unnecessary runtime checks). */
-  isDirectory(): this is Folder { return false as const }
-  /** Type narrowing for {@link SymbolicLink} (similar to `instanceof` without unnecessary runtime checks). */
-  isSymlink(): this is SymbolicLink { return false as const }
-  /** Type narrowing for {@link SymbolicLink} (similar to `instanceof` without unnecessary runtime checks). */
-  isSymbolicLink(): this is SymbolicLink { return false as const }
+  isDir(): this is Folder { return false as const }
+  /** Type narrowing for {@link Symlink} (similar to `instanceof` without unnecessary runtime checks). */
+  isSymbolicLink(): this is Symlink { return false as const }
+  /** Type narrowing for {@link Symlink} (similar to `instanceof` without unnecessary runtime checks). */
+  isSymlink(): this is Symlink { return false as const }
   /** Type narrowing for {@link RoadEdit} (similar to `instanceof` without unnecessary runtime checks). */
   isRoadEdit(): this is RoadEdit { return false as const }
-  /** Type narrowing for {@link RoadEdit} (similar to `instanceof` without unnecessary runtime checks). */
-  isMutable(): this is RoadEdit { return false as const }
-  /** Type narrowing for {@link RoadEdit} (similar to `instanceof` without unnecessary runtime checks). */
-  isMutableRoad(): this is RoadEdit { return false as const }
-  /** Type narrowing for {@link UnusableRoad} (similar to `instanceof` without unnecessary runtime checks). */
-  isUnusable(): this is UnusableRoad { return false as const }
   /** Type narrowing for {@link BlockDevice} (similar to `instanceof` without unnecessary runtime checks). */
   isBlockDevice(): this is BlockDevice { return false as const }
   /** Type narrowing for {@link CharacterDevice} (similar to `instanceof` without unnecessary runtime checks). */
@@ -415,15 +408,23 @@ export abstract class RoadEdit extends Road {
   }
 
   /** Always 'true'. */
-  override isMutableRoad(): this is RoadEdit { return true as const }
-  /** Always 'true'. */
-  override isMutable(): this is RoadEdit { return true as const }
-  /** Always 'true'. */
   override isRoadEdit(): this is RoadEdit { return true as const }
+
+  /**
+   * Locks all mutation flags and permanently freezes this instance in memory against further property modifications.
+   * 
+   * @returns The read-only, frozen instance of the current object.
+   * @remarks This is a pure in-memory operation and does NOT touch the filesystem.
+   */
+  freeze(): Readonly<this> {
+    this.deletable = false
+    this.moveable = false
+    this.renameable = false
+    this.copyable = false
+    this.writable = false
+    return Object.freeze(this)
+  }
 }
-
-
-export { RoadEdit as MutableRoad }
 
 
 
@@ -607,7 +608,7 @@ export class File extends RoadEdit {
     }))
   }
   /**
-   * Writes data to the file atomically by first writing to a temporary file (within the same directory) and then renaming it to the target file.
+   * Writes data to the file atomically by first writing to a temporary file (within the same Folder) and then renaming it to the target file.
    * 
    * @param data_ The data to write.
    * @param options_ Optional write options.
@@ -885,7 +886,7 @@ export class Folder extends RoadEdit {
    *
    * @param filter_ An optional filter function to select specific entries.
    * @returns An async iterable of the folder's entries, filtered if a filter function is provided.
-   * @remarks An iterator instead of an array is used to ensure efficient memory usage when dealing with large directory structures.
+   * @remarks An iterator instead of an array is used to ensure efficient memory usage when dealing with large folder structures.
    */
   walk(): AsyncIterable<Road>
   walk<T extends Road>(filter_: filter_t<T>): AsyncIterable<T>
@@ -894,7 +895,6 @@ export class Folder extends RoadEdit {
     for await (const entry of this.it()) {
       if (!filter_ || filter_(entry))
         yield entry
-
       if (entry.isDir())
         yield* entry.walk(filter_!)
     }
@@ -907,7 +907,6 @@ export class Folder extends RoadEdit {
     for (const entry of this.itSync()) {
       if (!filter_ || filter_(entry))
         yield entry
-
       if (entry.isDir())
         yield* entry.walkSync(filter_!)
     }
@@ -969,6 +968,7 @@ export class Folder extends RoadEdit {
    * @param createable_ An object with a `mk` method to create the entry.
    * @param cb_ A callback function that receives the created entry.
    * @returns A promise that resolves when the callback has been executed and the entry has been cleaned up.
+   * @remarks Settings {@link RoadEdit.deletable} to `false` won't actually prevent the temporary entry from being cleaned up.
    */
   async borrow<T extends Road>(createable_: { mk: (at: string) => Promise<T> }, cb_: (r: T) => Promise<void> | void): Promise<void> {
     this.assertWrite()
@@ -991,24 +991,20 @@ export class Folder extends RoadEdit {
   override isFolder(): this is Folder { return true as const }
   /** Always 'true'. */
   override isDir(): this is Folder { return true as const }
-  /** Always 'true'. */
-  override isDirectory(): this is Folder { return true as const }
 }
 
 
 /** Alias for the {@link Folder.mk} function. */
 export async function mkFolder(...args: Parameters<typeof Folder.mk>): Promise<Folder> { return Folder.mk(...args) }
-export { mkFolder as mkDir, mkFolder as mkDirectory }
+export { mkFolder as mkDir }
 /** Alias for the {@link Folder.mkSync} function. */
 export function mkFolderSync(...args: Parameters<typeof Folder.mkSync>): Folder { return Folder.mkSync(...args) }
-export { mkFolderSync as mkDirSync, mkFolderSync as mkDirectorySync }
+export { mkFolderSync as mkDirSync }
 /** Alias for the {@link Folder} constructor */
 export function folder(...args: ConstructorParameters<typeof Folder>): Folder { return new Folder(...args) }
 /** Alias for the {@link Folder} constructor */
 export function dir(...args: ConstructorParameters<typeof Folder>): Folder { return new Folder(...args) }
-/** Alias for the {@link Folder} constructor */
-export function directory(...args: ConstructorParameters<typeof Folder>): Folder { return new Folder(...args) }
-export { Folder as Dir, Folder as Directory }
+export { Folder as Dir }
 
 
 /** @returns Returns the system root folder. */
@@ -1022,10 +1018,8 @@ export function here() { return folder(process.cwd(), false) }
 
 
 
-
-
 /** Symbolic link representation. */
-export class SymbolicLink extends RoadEdit {
+export class Symlink extends RoadEdit {
   /**
    * Creates a new symbolic link at the specified location pointing to the target.
    * 
@@ -1038,18 +1032,18 @@ export class SymbolicLink extends RoadEdit {
     catch { await fp.symlink(target_.toString(), at_) }
     return symbolicLink(at_, false)
   }
-  /** Sync version of {@link SymbolicLink.mk}. */
+  /** Sync version of {@link Symlink.mk}. */
   static mkSync(at_: string, target_: string | Road) {
     try { fs.accessSync(at_, fs.constants.F_OK) }
     catch { fs.symlinkSync(target_.toString(), at_) }
     return symbolicLink(at_, false)
   }
-  
+
   override duringLock<T>(cb_: (self: {
-    delete: SymbolicLink['delete$'],
-    deleteSync: SymbolicLink['deleteSync$'],
-    retarget: SymbolicLink['retarget$'],
-    retargetSync: SymbolicLink['retargetSync$'],
+    delete: Symlink['delete$'],
+    deleteSync: Symlink['deleteSync$'],
+    retarget: Symlink['retarget$'],
+    retargetSync: Symlink['retargetSync$'],
   }) => T): T {
     return cb_({
       delete: bs.wFn(this.delete$),
@@ -1124,33 +1118,29 @@ export class SymbolicLink extends RoadEdit {
   checkSync(throwOnError_: boolean): boolean { try { return fs.lstatSync(this.isAt).isSymbolicLink() } catch (e) { if (throwOnError_) throw e; return false } }
 
   /** Always `true` */
-  override isSymlink(): this is SymbolicLink { return true as const }
+  override isSymlink(): this is Symlink { return true as const }
   /** Always `true` */
-  override isSymbolicLink(): this is SymbolicLink { return true as const }
+  override isSymbolicLink(): this is Symlink { return true as const }
 }
 
 
-export { SymbolicLink as Symlink }
+export { Symlink as SymbolicLink }
 
 
-/** Alias for the {@link SymbolicLink.mk} function. */
-export async function mkSymbolicLink(...args: Parameters<typeof SymbolicLink.mk>): Promise<SymbolicLink> { return SymbolicLink.mk(...args) }
+/** Alias for the {@link Symlink.mk} function. */
+export async function mkSymbolicLink(...args: Parameters<typeof Symlink.mk>): Promise<Symlink> { return Symlink.mk(...args) }
 export { mkSymbolicLink as mkSymlink }
-/** Alias for the {@link SymbolicLink.mkSync} function. */
-export function mkSymbolicLinkSync(...args: Parameters<typeof SymbolicLink.mkSync>): SymbolicLink { return SymbolicLink.mkSync(...args) }
+/** Alias for the {@link Symlink.mkSync} function. */
+export function mkSymbolicLinkSync(...args: Parameters<typeof Symlink.mkSync>): Symlink { return Symlink.mkSync(...args) }
 export { mkSymbolicLinkSync as mkSymlinkSync }
-/** Alias for the {@link SymbolicLink} constructor */
-export function symbolicLink(...args: ConstructorParameters<typeof SymbolicLink>): SymbolicLink { return new SymbolicLink(...args) }
+/** Alias for the {@link Symlink} constructor */
+export function symbolicLink(...args: ConstructorParameters<typeof Symlink>): Symlink { return new Symlink(...args) }
 export { symbolicLink as symlink }
 
 
 
-/** A system-level resource that is not subject to modification. One could say 'this road truly is *unusable*.' hehe */
-export abstract class UnusableRoad extends Road {
-  /** Always `true` */
-override isUnusable(): this is UnusableRoad { return true as const }
-}
-export class BlockDevice extends UnusableRoad {
+/** Block device representation */
+export class BlockDevice extends Road {
   async check(throwOnError_: boolean): Promise<boolean> { try { return (await fp.lstat(this.isAt)).isBlockDevice() } catch (e) { if (throwOnError_) throw e; return false } }
   checkSync(throwOnError_: boolean): boolean { try { return fs.lstatSync(this.isAt).isBlockDevice() } catch (e) { if (throwOnError_) throw e; return false } }
   /** Always `true` */
@@ -1158,7 +1148,8 @@ export class BlockDevice extends UnusableRoad {
 }
 /** Alias for the {@link BlockDevice} constructor */
 export function blockDevice(...args: ConstructorParameters<typeof BlockDevice>): BlockDevice { return new BlockDevice(...args) }
-export class CharacterDevice extends UnusableRoad {
+/** Character device representation */
+export class CharacterDevice extends Road {
   async check(throwOnError_: boolean): Promise<boolean> { try { return (await fp.lstat(this.isAt)).isCharacterDevice() } catch (e) { if (throwOnError_) throw e; return false } }
   checkSync(throwOnError_: boolean): boolean { try { return fs.lstatSync(this.isAt).isCharacterDevice() } catch (e) { if (throwOnError_) throw e; return false } }
   /** Always `true` */
@@ -1166,7 +1157,8 @@ export class CharacterDevice extends UnusableRoad {
 }
 /** Alias for the {@link CharacterDevice} constructor */
 export function characterDevice(...args: ConstructorParameters<typeof CharacterDevice>): CharacterDevice { return new CharacterDevice(...args) }
-export class Fifo extends UnusableRoad {
+/** FIFO (named pipe) representation */
+export class Fifo extends Road {
   async check(throwOnError_: boolean): Promise<boolean> { try { return (await fp.lstat(this.isAt)).isFIFO() } catch (e) { if (throwOnError_) throw e; return false } }
   checkSync(throwOnError_: boolean): boolean { try { return fs.lstatSync(this.isAt).isFIFO() } catch (e) { if (throwOnError_) throw e; return false } }
   /** Always `true` */
@@ -1174,7 +1166,8 @@ export class Fifo extends UnusableRoad {
 }
 /** Alias for the {@link Fifo} constructor */
 export function fifo(...args: ConstructorParameters<typeof Fifo>): Fifo { return new Fifo(...args) }
-export class Socket extends UnusableRoad {
+/** Socket representation */
+export class Socket extends Road {
   async check(throwOnError_: boolean): Promise<boolean> { try { return (await fp.lstat(this.isAt)).isSocket() } catch (e) { if (throwOnError_) throw e; return false } }
   checkSync(throwOnError_: boolean): boolean { try { return fs.lstatSync(this.isAt).isSocket() } catch (e) { if (throwOnError_) throw e; return false } }
   /** Always `true` */
