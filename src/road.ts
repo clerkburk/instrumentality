@@ -218,7 +218,6 @@ export abstract class Road {
   isSocket(): this is Socket { return false as const }
 }
 
-  
 
 /**
  * Creates the appropriate subclass of {@link Road} based on the file mode of the specified path.
@@ -301,6 +300,8 @@ export abstract class RoadEdit extends Road {
    * @returns The result of the callback. If the provided callback returns a promise, the returned value can be awaited.
    */
   abstract duringLock<T>(cb_: never): Promise<T>
+  /** Sync version of {@link duringLock}. */
+  abstract duringLockSync<T>(cb_: never): T
 
   /** @returns The result of {@link fp.lstat} for the current entry. */
   lstat() { return fp.lstat(this.isAt) }
@@ -448,7 +449,29 @@ export class File extends RoadEdit {
     return file(at_, true)
   }
 
-  override duringLock<T>(cb_: (self: {
+  override async duringLock<T>(cb_: (self: {
+    delete: File['delete$'],
+    deleteSync: File['deleteSync$'],
+    move: File['move$'],
+    moveSync: File['moveSync$'],
+    rename: File['rename$'],
+    renameSync: File['renameSync$'],
+    write: File['write$'],
+    writeSync: File['writeSync$'],
+  }) => Promise<T>) {
+    using _ = await this.lock()
+    return await cb_({
+      delete: bs.wFn(this.delete$),
+      deleteSync: bs.wFn(this.deleteSync$),
+      move: bs.wFn(this.move$),
+      moveSync: bs.wFn(this.moveSync$),
+      rename: bs.wFn(this.rename$),
+      renameSync: bs.wFn(this.renameSync$),
+      write: bs.wFn(this.write$),
+      writeSync: bs.wFn(this.writeSync$),
+    })
+  }
+  override duringLockSync<T>(cb_: (self: {
     delete: File['delete$'],
     deleteSync: File['deleteSync$'],
     move: File['move$'],
@@ -458,6 +481,7 @@ export class File extends RoadEdit {
     write: File['write$'],
     writeSync: File['writeSync$'],
   }) => T): T {
+    using _ = this.lockSync()
     return cb_({
       delete: bs.wFn(this.delete$),
       deleteSync: bs.wFn(this.deleteSync$),
@@ -604,7 +628,7 @@ export class File extends RoadEdit {
     this.assertWrite()
     await this.parent().borrow(File, t => t.duringLock(async s => {
       await s.write(data_, options_)
-      await fp.rename(t.isAt, this.isAt) // using methods on t would update its location, thus deleting the original in the process
+      await fp.rename(t.isAt, this.isAt) // using methods on `t` would update its location, thus deleting the original in the process
     }))
   }
   /**
@@ -620,7 +644,7 @@ export class File extends RoadEdit {
   /** Unlocked implementation of {@link writeAtomicSync}. */
   writeAtomicSync$(data_: Buffer | string, options_?: fs.WriteFileOptions) {
     this.assertWrite()
-    this.parent().borrowSync(File, t => t.duringLock(s => {
+    this.parent().borrowSync(File, t => t.duringLockSync(s => {
       s.writeSync(data_, options_)
       s.renameSync(this.base)
     }))
@@ -799,14 +823,33 @@ export class Folder extends RoadEdit {
     return total
   }
 
-  override duringLock<T>(cb_: (self: {
+  override async duringLock<T>(cb_: (self: {
     delete: Folder['delete$'],
     deleteSync: Folder['deleteSync$'],
     move: Folder['move$'],
     moveSync: Folder['moveSync$'],
     rename: Folder['rename$'],
-    renameSync: Folder['renameSync$']
+    renameSync: Folder['renameSync$'],
+  }) => Promise<T>): Promise<T> {
+    using _ = await this.lock()
+    return cb_({
+      delete: bs.wFn(this.delete$),
+      deleteSync: bs.wFn(this.deleteSync$),
+      move: bs.wFn(this.move$),
+      moveSync: bs.wFn(this.moveSync$),
+      rename: bs.wFn(this.rename$),
+      renameSync: bs.wFn(this.renameSync$),
+    })
+  }
+  override duringLockSync<T>(cb_: (self: {
+    delete: Folder['delete$'],
+    deleteSync: Folder['deleteSync$'],
+    move: Folder['move$'],
+    moveSync: Folder['moveSync$'],
+    rename: Folder['rename$'],
+    renameSync: Folder['renameSync$'],
   }) => T): T {
+    using _ = this.lockSync()
     return cb_({
       delete: bs.wFn(this.delete$),
       deleteSync: bs.wFn(this.deleteSync$),
@@ -968,7 +1011,7 @@ export class Folder extends RoadEdit {
    * @param createable_ An object with a `mk` method to create the entry.
    * @param cb_ A callback function that receives the created entry.
    * @returns A promise that resolves when the callback has been executed and the entry has been cleaned up.
-   * @remarks Settings {@link RoadEdit.deletable} to `false` won't actually prevent the temporary entry from being cleaned up.
+   * @remarks Flag {@link RoadEdit.deletable} is ignored for the cleanup attempt.
    */
   async borrow<T extends Road>(createable_: { mk: (at: string) => Promise<T> }, cb_: (r: T) => Promise<void> | void): Promise<void> {
     this.assertWrite()
@@ -1039,12 +1082,27 @@ export class Symlink extends RoadEdit {
     return symbolicLink(at_, false)
   }
 
-  override duringLock<T>(cb_: (self: {
+  override async duringLock<T>(cb_: (self: {
+    delete: Symlink['delete$'],
+    deleteSync: Symlink['deleteSync$'],
+    retarget: Symlink['retarget$'],
+    retargetSync: Symlink['retargetSync$'],
+  }) => Promise<T>): Promise<T> {
+    using _ = await this.lock()
+    return cb_({
+      delete: bs.wFn(this.delete$),
+      deleteSync: bs.wFn(this.deleteSync$),
+      retarget: bs.wFn(this.retarget$),
+      retargetSync: bs.wFn(this.retargetSync$),
+    })
+  }
+  override duringLockSync<T>(cb_: (self: {
     delete: Symlink['delete$'],
     deleteSync: Symlink['deleteSync$'],
     retarget: Symlink['retarget$'],
     retargetSync: Symlink['retargetSync$'],
   }) => T): T {
+    using _ = this.lockSync()
     return cb_({
       delete: bs.wFn(this.delete$),
       deleteSync: bs.wFn(this.deleteSync$),
