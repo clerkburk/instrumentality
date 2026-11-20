@@ -70,10 +70,9 @@ export { resolveDirent as resDirent }
  * @key The **absolute** and **normalized** (**resolved**) path of the road that is currently locked.
  * @value A promise that resolves when the lock on the road is released.
  * 
- * @remarks The map is initialized lazily when the first lock is created to minimize import-time side effects.
- * It's generally meant for read-only purposes. It's not advised to modify this map directly if there are built-in mechanisms that do the job for you as well.
+ * @remarks It's generally meant for read-only purposes. It's not advised to modify this map directly if there are built-in mechanisms that do the job for you as well.
  */
-export let lockedRoads: Map<string, Promise<void>>
+export const lockedRoads = new Map<string, Promise<void>>()
 
 
 
@@ -88,13 +87,30 @@ export { PH_SEP as PATH_SEPARATOR }
 
 
 /**
- * Normalizes a given path to an absolute path with normalized separators.
+ * Resolves a given path to an absolute path with normalized separators.
  * 
  * @param path_ Any path-like string that can be resolved to an absolute path.
  * @returns The absolute path with normalized separators.
  */
-export function normalize(path_: string): string { return ph.resolve(path_).replace(/\\/g, PH_SEP) }
-
+export function resolve(path_: string): string { return ph.resolve(path_).replace(/\\/g, PH_SEP) }
+/**
+ * Normalizes a given path without resolving it to an absolute path.
+ * 
+ * @param path_ Any path-like string that can be normalized.
+ * @returns The normalized path with consistent separators.
+ */
+export function normalize(path_: string): string {
+  return ph.normalize(path_).replace(/\\/g, PH_SEP)
+}
+/**
+ * Remove a name's routing information, leaving only the base name along with its extension.
+ * 
+ * @param name The full path or name of the file or directory.
+ * @returns The base name with its extension.
+ */
+export function nameify(name: string): string {
+  return ph.basename(ph.normalize(name))
+}
 
 
 /**
@@ -134,46 +150,26 @@ export abstract class Road {
    * @throws If {@link typeCheck_} is true and {@link checkSync} returns either false ({@link Err}) or throws an error.
    */
   constructor(path_: string, typeCheck_: boolean|0|1) {
-    this.pointsTo = normalize(path_)
+    this.pointsTo = resolve(path_)
     if (typeCheck_ && !this.checkSync(true))
       throw err(`Type mismatch: '${this.isAt}'`)
   }
 
   /** @returns An instance of {@link Folder} representing the parent directory of the current road. */
   parent(): Folder { return folder(ph.dirname(this.isAt), false) }
-  /**
-   * An async generator that yields the ancestors of the current road, starting from its parent and moving up the directory tree until it reaches the root.
-   * 
-   * @yields Each ancestor folder as a {@link Folder} instance.
-   */
-  *ancestorsIt() {
+  /** @returns An array of {@link Folder} instances representing all ancestor directories of the current road. */
+  parents(): Folder[] {
+    const ancestors: Folder[] = []
     let current: Folder = this.parent()
     let parent = current.parent()
     while (current.isAt !== parent.isAt) {
-      yield current
+      ancestors.push(current)
       current = parent
       parent = current.parent()
     }
+    return ancestors
   }
-  /** @returns An array of {@link Folder} instances representing the ancestors of the current road. */
-  ancestors(): Folder[] { return [...this.ancestorsIt()] }
 
-  /**
-   * Watches the current entry for changes and resolves when the entry becomes accessible (i.e., exists and can be accessed).
-   * 
-   * @param abs An {@link AbortSignal} that stops the watching process when aborted.
-   * @param expectMode The expected access mode for the entry, defaults to {@link fsc.F_OK} (existence check).
-   * @param cb_ An optional callback function that will be called with any errors encountered while checking for accessibility.
-   */
-  async untilAccessible(abs: AbortSignal, expectMode = fsc.F_OK, cb_?: (err: unknown) => unknown): Promise<void> {
-    const watcher = fs.watch(this.isAt)
-    try {
-      for await (const _ of on(watcher, 'change', { signal: abs }))
-        try { return await fp.access(this.isAt, expectMode) }
-        catch(err: unknown) { await cb_?.(err) }
-    }
-    finally { watcher.close() }
-  }
   /**
    * Watches the current entry for changes and resolves when the entry is changed.
    * 
@@ -264,7 +260,6 @@ export abstract class RoadEdit extends Road {
    * @throws {Err} If a lock is already held and concurrent locks are not allowed.
   */
   protected reserveLock(allowConcurrent: boolean): Disposable & { previous: Promise<void> | undefined } {
-    lockedRoads ??= new Map()
     const { promise, resolve } = Promise.withResolvers<void>()
     const isAt = this.isAt
     const previous = lockedRoads.get(this.isAt)
@@ -290,7 +285,11 @@ export abstract class RoadEdit extends Road {
     try { await l.previous } catch { null }
     return l
   }
-  /** Acquire a lock for the current road entry, disallowing concurrent locks. */
+  /**
+   * Acquire a lock for the current road entry, disallowing concurrent locks.
+   *
+   * @throws If a lock is already held and concurrent locks are not allowed.
+   */
   lockSync(): Disposable { return this.reserveLock(false) }
 
   /**
@@ -337,14 +336,14 @@ export abstract class RoadEdit extends Road {
     this.assertCopy()
     const newPath = into_.join(this.base)
     await fp.cp(this.isAt, newPath, { recursive: true, force: true })
-    return new (this.constructor as new (path: string, typeCheck: boolean) => this)(newPath, false)
+    return new (this.constructor as new (p: string, tc: boolean|1|0) => this)(newPath, false)
   }
   /** Sync version of {@link copy}. */
   copySync(into_: Folder): this {
     this.assertCopy()
     const newPath = into_.join(this.base)
     fs.cpSync(this.isAt, newPath, { recursive: true, force: true })
-    return new (this.constructor as new (path: string, typeCheck: boolean) => this)(newPath, false)
+    return new (this.constructor as new (p: string, tc: boolean|1|0) => this)(newPath, false)
   }
   /** Unlocked implementation of {@link move}. */
   async move$(into_: Folder): Promise<void> {
@@ -377,6 +376,7 @@ export abstract class RoadEdit extends Road {
   /** Unlocked implementation of {@link rename}. */
   async rename$(newName_: string): Promise<void> {
     this.assertRename()
+    newName_ = nameify(newName_)
     if (newName_.includes('/') || newName_.includes('\\'))
       throw err('New name cannot contain path separators.')
     const newPath = this.parent().join(newName_)
@@ -396,6 +396,7 @@ export abstract class RoadEdit extends Road {
   /** Sync version of {@link rename$}. */
   renameSync$(newName_: string): void {
     this.assertRename()
+    newName_ = nameify(newName_)
     if (newName_.includes('/') || newName_.includes('\\'))
       throw err('New name cannot contain path separators.')
     const newPath = this.parent().join(newName_)
@@ -438,14 +439,12 @@ export class File extends RoadEdit {
    * @returns A promise that resolves to the newly created `File` instance.
    */
   static async mk(at_: string, data: string | Buffer = "") {
-    try { await fp.access(at_, fsc.W_OK) }
-    catch { await fp.writeFile(at_, data) }
+    await fp.writeFile(at_, data, { flag: 'wx' })
     return file(at_, true)
   }
   /** Synchronous version of {@link mk}. */
   static mkSync(at_: string, data: string | Buffer = "") {
-    try { fs.accessSync(at_, fs.constants.W_OK) }
-    catch { fs.writeFileSync(at_, data) }
+    fs.writeFileSync(at_, data, { flag: 'wx' })
     return file(at_, true)
   }
 
@@ -461,14 +460,14 @@ export class File extends RoadEdit {
   }) => Promise<T>) {
     using _ = await this.lock()
     return await cb_({
-      delete: bs.wFn(this.delete$),
-      deleteSync: bs.wFn(this.deleteSync$),
-      move: bs.wFn(this.move$),
-      moveSync: bs.wFn(this.moveSync$),
-      rename: bs.wFn(this.rename$),
-      renameSync: bs.wFn(this.renameSync$),
-      write: bs.wFn(this.write$),
-      writeSync: bs.wFn(this.writeSync$),
+      delete: this.delete$.bind(this),
+      deleteSync: this.deleteSync$.bind(this),
+      move: this.move$.bind(this),
+      moveSync: this.moveSync$.bind(this),
+      rename: this.rename$.bind(this),
+      renameSync: this.renameSync$.bind(this),
+      write: this.write$.bind(this),
+      writeSync: this.writeSync$.bind(this),
     })
   }
   override duringLockSync<T>(cb_: (self: {
@@ -483,14 +482,14 @@ export class File extends RoadEdit {
   }) => T): T {
     using _ = this.lockSync()
     return cb_({
-      delete: bs.wFn(this.delete$),
-      deleteSync: bs.wFn(this.deleteSync$),
-      move: bs.wFn(this.move$),
-      moveSync: bs.wFn(this.moveSync$),
-      rename: bs.wFn(this.rename$),
-      renameSync: bs.wFn(this.renameSync$),
-      write: bs.wFn(this.write$),
-      writeSync: bs.wFn(this.writeSync$),
+      delete: this.delete$.bind(this),
+      deleteSync: this.deleteSync$.bind(this),
+      move: this.move$.bind(this),
+      moveSync: this.moveSync$.bind(this),
+      rename: this.rename$.bind(this),
+      renameSync: this.renameSync$.bind(this),
+      write: this.write$.bind(this),
+      writeSync: this.writeSync$.bind(this),
     })
   }
 
@@ -524,7 +523,7 @@ export class File extends RoadEdit {
       for await (const chunk of stream)
         yield chunk
     }
-    finally { if (!stream.destroyed) stream.destroy() }
+    finally { stream.destroy() }
   }
   /**
    * Synchronously iterates over the file's contents in chunks as `Buffer` objects.
@@ -543,7 +542,7 @@ export class File extends RoadEdit {
         bytesRead = fs.readSync(fd, buffer, 0, chunkSize_, null)
         if (bytesRead > 0)
           yield Buffer.from(buffer.subarray(0, bytesRead))
-      } while (bytesRead === chunkSize_)
+      } while (bytesRead > 0)
     }
     finally { fs.closeSync(fd) }
   }
@@ -646,7 +645,7 @@ export class File extends RoadEdit {
     this.assertWrite()
     this.parent().borrowSync(File, t => t.duringLockSync(s => {
       s.writeSync(data_, options_)
-      s.renameSync(this.base)
+      fs.renameSync(t.isAt, this.isAt) // using methods on `t` would update its location, thus deleting the original in the process
     }))
   }
   /** Sync version of {@link writeAtomic}. */
@@ -730,7 +729,6 @@ export class File extends RoadEdit {
   /** Unlocked implementation of {@link truncWritePastSync}. */
   protected truncWritePastSync$(offset_: number, data_: Buffer | string) {
     this.assertWrite()
-    using _ = this.lockSync()
     const fd = fs.openSync(this.isAt, 'r+')
     try {
       const buf = typeof data_ === 'string' ? Buffer.from(data_) : data_
@@ -799,15 +797,15 @@ export class Folder extends RoadEdit {
    * @returns A new {@link Folder} instance representing the created folder.
   */
   static async mk(at_: string) {
-    try { await fp.access(at_, fsc.W_OK) }
+    try { await fp.access(at_, fsc.F_OK) }
     catch { await fp.mkdir(at_, { recursive: true }) }
-    return folder(at_, false)
+    return folder(at_, true)
   }
   /** Sync version of {@link Folder.mk}. */
   static mkSync(at_: string) {
-    try { fs.accessSync(at_, fsc.W_OK) }
+    try { fs.accessSync(at_, fsc.F_OK) }
     catch { fs.mkdirSync(at_, { recursive: true }) }
-    return folder(at_, false)
+    return folder(at_, true)
   }
 
   override async size(): Promise<number> {
@@ -832,13 +830,13 @@ export class Folder extends RoadEdit {
     renameSync: Folder['renameSync$'],
   }) => Promise<T>): Promise<T> {
     using _ = await this.lock()
-    return cb_({
-      delete: bs.wFn(this.delete$),
-      deleteSync: bs.wFn(this.deleteSync$),
-      move: bs.wFn(this.move$),
-      moveSync: bs.wFn(this.moveSync$),
-      rename: bs.wFn(this.rename$),
-      renameSync: bs.wFn(this.renameSync$),
+    return await cb_({
+      delete: this.delete$.bind(this),
+      deleteSync: this.deleteSync$.bind(this),
+      move: this.move$.bind(this),
+      moveSync: this.moveSync$.bind(this),
+      rename: this.rename$.bind(this),
+      renameSync: this.renameSync$.bind(this),
     })
   }
   override duringLockSync<T>(cb_: (self: {
@@ -851,12 +849,12 @@ export class Folder extends RoadEdit {
   }) => T): T {
     using _ = this.lockSync()
     return cb_({
-      delete: bs.wFn(this.delete$),
-      deleteSync: bs.wFn(this.deleteSync$),
-      move: bs.wFn(this.move$),
-      moveSync: bs.wFn(this.moveSync$),
-      rename: bs.wFn(this.rename$),
-      renameSync: bs.wFn(this.renameSync$),
+      delete: this.delete$.bind(this),
+      deleteSync: this.deleteSync$.bind(this),
+      move: this.move$.bind(this),
+      moveSync: this.moveSync$.bind(this),
+      rename: this.rename$.bind(this),
+      renameSync: this.renameSync$.bind(this),
     })
   }
 
@@ -866,7 +864,7 @@ export class Folder extends RoadEdit {
    * @param paths_ The subpaths to join with the current folder path.
    * @returns a string representing the joined path.
    */
-  join(...paths_: string[]) { return ph.join(this.isAt, ...paths_) }
+  join(...paths_: string[]) { return resolve(ph.join(this.isAt, ...paths_)) }
 
   /**
    * Iterates over the folder's entries, optionally filtered by the provided filter function.
@@ -965,6 +963,7 @@ export class Folder extends RoadEdit {
   async find(name_: string): Promise<Road | null>
   async find<T extends Road>(name_: string, filter_: filter_t<T>): Promise<T | null>
   async find<T extends Road>(name_: string, filter_?: filter_t<T>): Promise<Road | T | null> {
+    name_ = nameify(name_)
     try {
       const found = await road(this.join(name_))
       if (!filter_ || filter_(found))
@@ -976,6 +975,7 @@ export class Folder extends RoadEdit {
   findSync(name_: string): Road | null
   findSync<T extends Road>(name_: string, filter_: filter_t<T>): T | null
   findSync<T extends Road>(name_: string, filter_?: filter_t<T>): Road | T | null {
+    name_ = nameify(name_)
     try {
       const found = roadSync(this.join(name_))
       if (!filter_ || filter_(found))
@@ -993,6 +993,7 @@ export class Folder extends RoadEdit {
    */
   async add<T extends Road>(name_: string, createable_: { mk: (at: string) => Promise<T> }): Promise<T> {
     this.assertWrite()
+    name_ = nameify(name_)
     const newPath = this.join(name_)
     await createable_.mk(newPath)
     return (await road(newPath)) as unknown as T
@@ -1000,6 +1001,7 @@ export class Folder extends RoadEdit {
   /** Sync version of {@link add} */
   addSync<T extends Road>(name_: string, createable_: { mkSync: (at: string) => T }): T {
     this.assertWrite()
+    name_ = nameify(name_)
     const newPath = this.join(name_)
     createable_.mkSync(newPath)
     return roadSync(newPath) as unknown as T
@@ -1013,14 +1015,14 @@ export class Folder extends RoadEdit {
    * @returns A promise that resolves when the callback has been executed and the entry has been cleaned up.
    * @remarks Flag {@link RoadEdit.deletable} is ignored for the cleanup attempt.
    */
-  async borrow<T extends Road>(createable_: { mk: (at: string) => Promise<T> }, cb_: (r: T) => Promise<void> | void): Promise<void> {
+  async borrow<T extends RoadEdit>(createable_: { mk: (at: string) => Promise<T> }, cb_: (r: T) => Promise<void> | void): Promise<void> {
     this.assertWrite()
     const created = await createable_.mk(this.join(`instrumentality@${crypto.randomUUID()}`))
     try { await cb_(created) }
     finally { await fp.rm(created.isAt, { recursive: true, force: true }) }
   }
   /** Sync version of {@link borrow} */
-  borrowSync<T extends Road>(createable_: { mkSync: (at: string) => T }, cb_: (r: T) => void): void {
+  borrowSync<T extends RoadEdit>(createable_: { mkSync: (at: string) => T }, cb_: (r: T) => void): void {
     this.assertWrite()
     const created = createable_.mkSync(this.join(`instrumentality@${crypto.randomUUID()}`))
     try { cb_(created) }
@@ -1073,13 +1075,13 @@ export class Symlink extends RoadEdit {
   static async mk(at_: string, target_: string | Road) {
     try { await fp.access(at_, fs.constants.F_OK) }
     catch { await fp.symlink(target_.toString(), at_) }
-    return symbolicLink(at_, false)
+    return symbolicLink(at_, true)
   }
   /** Sync version of {@link Symlink.mk}. */
   static mkSync(at_: string, target_: string | Road) {
     try { fs.accessSync(at_, fs.constants.F_OK) }
     catch { fs.symlinkSync(target_.toString(), at_) }
-    return symbolicLink(at_, false)
+    return symbolicLink(at_, true)
   }
 
   override async duringLock<T>(cb_: (self: {
@@ -1089,11 +1091,11 @@ export class Symlink extends RoadEdit {
     retargetSync: Symlink['retargetSync$'],
   }) => Promise<T>): Promise<T> {
     using _ = await this.lock()
-    return cb_({
-      delete: bs.wFn(this.delete$),
-      deleteSync: bs.wFn(this.deleteSync$),
-      retarget: bs.wFn(this.retarget$),
-      retargetSync: bs.wFn(this.retargetSync$),
+    return await cb_({
+      delete: this.delete$.bind(this),
+      deleteSync: this.deleteSync$.bind(this),
+      retarget: this.retarget$.bind(this),
+      retargetSync: this.retargetSync$.bind(this),
     })
   }
   override duringLockSync<T>(cb_: (self: {
@@ -1104,10 +1106,10 @@ export class Symlink extends RoadEdit {
   }) => T): T {
     using _ = this.lockSync()
     return cb_({
-      delete: bs.wFn(this.delete$),
-      deleteSync: bs.wFn(this.deleteSync$),
-      retarget: bs.wFn(this.retarget$),
-      retargetSync: bs.wFn(this.retargetSync$),
+      delete: this.delete$.bind(this),
+      deleteSync: this.deleteSync$.bind(this),
+      retarget: this.retarget$.bind(this),
+      retargetSync: this.retargetSync$.bind(this),
     })
   }
 
@@ -1141,11 +1143,8 @@ export class Symlink extends RoadEdit {
   }
   /** Sync version of {@link retarget}. */
   retargetSync(to_: Road) {
-    this.assertDelete()
-    this.assertWrite()
     using _ = this.lockSync()
-    fs.unlinkSync(this.isAt)
-    fs.symlinkSync(to_.isAt, this.isAt)
+    this.retargetSync$(to_)
   }
 
   override async size(): Promise<number> { return (await this.lstat()).size }

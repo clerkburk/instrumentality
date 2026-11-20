@@ -64,7 +64,7 @@ export function byTag<K extends keyof HTMLElementTagNameMap>(tag_: K): HTMLEleme
  * @param tag_ - The HTML tag name of the element to create.
  * @returns The newly created element.
  */
-export function createTag<K extends keyof HTMLElementTagNameMap>(tag_: K, options_?: ElementCreationOptions): HTMLElementTagNameMap[K] {
+export function create<K extends keyof HTMLElementTagNameMap>(tag_: K, options_?: ElementCreationOptions): HTMLElementTagNameMap[K] {
   return document.createElement(tag_, options_)
 }
 

@@ -1,11 +1,11 @@
 ## The INSTRUMENTALITY project (concept)
-A utility library for TypeScript/Node.js
+A esm-only utility library for TypeScript/Node.js to handle file I/O
 
 ![white title](./assets/titleLight.webp)
 
 #
 ### What is this?
-A combination of files to handle TS/JS by itself, Node and DOM (for web) that provides functions, classes and whatnot to reduce boilerplate for common operations.
+An abstraction layer (thin wrapper around node.js fs) with additional guardrails. There are also optional bonus features
 
 
 #
@@ -15,11 +15,10 @@ npm install instrumentality
 ```
 then
 ```ts
-import * as ins from "instrumentality" // Base
+import * as inr from "instrumentality" // Filesystem using Node.js (if available, deno 2 support is experimental)
+import * as ins from "instrumentality/base" // Base
 import * as ind from "instrumentality/dom" // Browser (if available)
-import * as inr from "instrumentality/road" // Filesystem using Node.js (if available, deno 2 support is experimental)
 ```
-thats literally it
 
 
 #

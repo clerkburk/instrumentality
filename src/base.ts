@@ -19,7 +19,7 @@ export function err(...args: ConstructorParameters<typeof Err>): Err { return ne
  */
 export async function retry<T>(fn_: () => T | PromiseLike<T>, maxAttempts_: number, cbErr_?: (err: unknown, remainingAttempts: number) => boolean | PromiseLike<boolean>): Promise<T> {
   if (!Number.isInteger(maxAttempts_) || maxAttempts_ < 1)
-    throw err("Max attempts ain't a positive integer")
+    throw err("Max attempts isn't a positive integer")
   while (true)
     try {
       return await fn_()
@@ -68,7 +68,7 @@ export type Add<A extends number, B extends number> =
  * @template A - The accumulator array used for recursion.
  */
 export type Enumerate<N extends number, A extends number[] = []> =
-A['length'] extends N ? A[number] : Enumerate<N, [...A, A['length']]>
+  A['length'] extends N ? A[number] : Enumerate<N, [...A, A['length']]>
 
 
 
@@ -263,21 +263,6 @@ export function decode122(base122_: string) {
   }
   return Uint8Array.from(out)
 }
-
-
-
-/**
- * Wraps a function to ensure it is called with the correct context.
- * 
- * @param fn_ - The function to wrap.
- * @returns A new function that applies the original function with the appropriate context.
- */
-export function wFn<T, Args extends unknown[]>(fn_: (...args: Args) => T) {
-  return function(this: unknown, ...args: Args) {
-    return Reflect.apply(fn_, this ?? globalThis, args)
-  }
-}
-export { wFn as wrapFunction }
 
 
 

@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import * as v from "vitest"
-import * as rd from "../src/road.ts"
+import * as rd from "../src/main.ts"
 
 
 
