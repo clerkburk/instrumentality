@@ -797,14 +797,12 @@ export class Folder extends RoadEdit {
    * @returns A new {@link Folder} instance representing the created folder.
   */
   static async mk(at_: string) {
-    try { await fp.access(at_, fsc.F_OK) }
-    catch { await fp.mkdir(at_, { recursive: true }) }
+    await fp.mkdir(at_, { recursive: true })
     return folder(at_, true)
   }
   /** Sync version of {@link Folder.mk}. */
   static mkSync(at_: string) {
-    try { fs.accessSync(at_, fsc.F_OK) }
-    catch { fs.mkdirSync(at_, { recursive: true }) }
+    fs.mkdirSync(at_, { recursive: true })
     return folder(at_, true)
   }
 
@@ -1072,16 +1070,14 @@ export class Symlink extends RoadEdit {
    * @param target_ The target path or Road object the symbolic link will point to.
    * @returns A Promise that resolves to the newly created SymbolicLink object.
   */
-  static async mk(at_: string, target_: string | Road) {
-    try { await fp.access(at_, fs.constants.F_OK) }
-    catch { await fp.symlink(target_.toString(), at_) }
-    return symbolicLink(at_, true)
+  static async mk(at_: string, target_: string | RoadEdit) {
+    await fp.symlink(target_.toString(), at_)
+    return symlink(at_, true)
   }
   /** Sync version of {@link Symlink.mk}. */
-  static mkSync(at_: string, target_: string | Road) {
-    try { fs.accessSync(at_, fs.constants.F_OK) }
-    catch { fs.symlinkSync(target_.toString(), at_) }
-    return symbolicLink(at_, true)
+  static mkSync(at_: string, target_: string | RoadEdit) {
+    fs.symlinkSync(target_.toString(), at_)
+    return symlink(at_, true)
   }
 
   override async duringLock<T>(cb_: (self: {
@@ -1118,7 +1114,7 @@ export class Symlink extends RoadEdit {
   /** Sync version of {@link target}. */
   targetSync() { return roadSync(ph.resolve(ph.dirname(this.isAt), fs.readlinkSync(this.isAt))) }
   /** Unlocked implementation of {@link retarget}. */
-  async retarget$(to_: Road) {
+  async retarget$(to_: RoadEdit) {
     this.assertDelete()
     this.assertWrite()
     await fp.unlink(this.isAt)
@@ -1130,20 +1126,22 @@ export class Symlink extends RoadEdit {
    * @param to_ The new target Road object the symbolic link will point to.
    * @returns A Promise that resolves when the retargeting is complete.
    */
-  async retarget(to_: Road) {
-    using _ = await this.lock()
+  async retarget(to_: RoadEdit) {
+    using _1 = await this.lock()
+    using _2 = await to_.lock()
     await this.retarget$(to_)
   }
   /** Unlocked implementation of {@link retargetSync}. */
-  retargetSync$(to_: Road) {
+  retargetSync$(to_: RoadEdit) {
     this.assertDelete()
     this.assertWrite()
     fs.unlinkSync(this.isAt)
     fs.symlinkSync(to_.isAt, this.isAt)
   }
   /** Sync version of {@link retarget}. */
-  retargetSync(to_: Road) {
-    using _ = this.lockSync()
+  retargetSync(to_: RoadEdit) {
+    using _1 = this.lockSync()
+    using _2 = to_.lockSync()
     this.retargetSync$(to_)
   }
 
@@ -1185,14 +1183,14 @@ export { Symlink as SymbolicLink }
 
 
 /** Alias for the {@link Symlink.mk} function. */
-export async function mkSymbolicLink(...args: Parameters<typeof Symlink.mk>): Promise<Symlink> { return Symlink.mk(...args) }
-export { mkSymbolicLink as mkSymlink }
+export async function mkSymlink(...args: Parameters<typeof Symlink.mk>): Promise<Symlink> { return Symlink.mk(...args) }
+export { mkSymlink as mkSymbolicLink }
 /** Alias for the {@link Symlink.mkSync} function. */
-export function mkSymbolicLinkSync(...args: Parameters<typeof Symlink.mkSync>): Symlink { return Symlink.mkSync(...args) }
-export { mkSymbolicLinkSync as mkSymlinkSync }
+export function mkSymlinkSync(...args: Parameters<typeof Symlink.mkSync>): Symlink { return Symlink.mkSync(...args) }
+export { mkSymlinkSync as mkSymbolicLinkSync }
 /** Alias for the {@link Symlink} constructor */
-export function symbolicLink(...args: ConstructorParameters<typeof Symlink>): Symlink { return new Symlink(...args) }
-export { symbolicLink as symlink }
+export function symlink(...args: ConstructorParameters<typeof Symlink>): Symlink { return new Symlink(...args) }
+export { symlink as symbolicLink }
 
 
 

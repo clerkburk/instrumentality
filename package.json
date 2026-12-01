@@ -5,15 +5,15 @@
     "url": "https://github.com/clerkburk/instrumentality.git"
   },
   "type": "module",
-  "version": "0.0.23",
+  "version": "0.0.24",
   "license": "MIT",
   "main": "./dist/main.js",
   "types": "./dist/main.d.ts",
   "devDependencies": {
-    "@types/node": "*",
-    "@vitest/coverage-v8": "*",
-    "typescript": "*",
-    "vitest": "*"
+    "@types/node": "latest",
+    "@vitest/coverage-v8": "latest",
+    "typescript": "latest",
+    "vitest": "latest"
   },
   "exports": {
     ".": {
