@@ -1,8 +1,20 @@
+/**
+ * A generic factory type that represents a function capable of creating instances of a given class constructor.
+ *
+ * @template C - The class constructor type.
+ *
+ * @remarks This type is useful for creating factory functions that instantiate objects of a specific class without directly using the `new` keyword.
+ */
+export function factory<Args extends unknown[], Instance>(class_: new (...args: Args) => Instance) {
+  return (...args: Args): Instance => new class_(...args)
+}
+
+
+
 /** Subclass of {@link Error} that represents an error thrown from this library, providing a specific name for easier identification. */
 export class Err extends Error { override name = 'Instrumentality-Error' }
-export { Err as InsErr }
 /** Alias for the {@link Err} constructor. */
-export function err(...args: ConstructorParameters<typeof Err>): Err { return new Err(...args) }
+export const err = factory(Err)
 
 
 
@@ -127,8 +139,8 @@ export class Benchmark {
 }
 export { Benchmark as Bench, Benchmark as Timer, Benchmark as Stopwatch }
 /** Alias for creating a new Benchmark instance. */
-export function bench(...args: ConstructorParameters<typeof Benchmark>) { return new Benchmark(...args) }
-export { bench as benchmark, bench as timer, bench as stopwatch }
+export const bench = factory(Benchmark)
+export { bench as benchmark }
 
 
 
@@ -267,30 +279,37 @@ export function decode122(base122_: string) {
 
 
 /**
+ * The length of the AES-GCM key in bytes.
+ * For AES-256-GCM, this is 32 bytes (256 bits).
+ */
+export const AES_GCM_KEY_LENGTH = 32 as const
+/**
+ * The length of the AES-GCM initialization vector (IV) in bytes.
+ * AES-GCM typically uses a 12-byte IV for optimal security and performance.
+ */
+export const AES_GCM_IV_LENGTH = 12 as const
+
+
+/**
  * Encrypts data into self-contained gibberish with a randomly generated AES-GCM key.
  *
  * @param data_ - The input data to be encrypted, either as a Blob or BufferSource (Uint8Array, ArrayBuffer, etc.).
  * @returns Both the encrypted data payload ([12-byte IV + ciphertext]) and the key used for encryption.
  * @throws If the encryption process fails for any reason.
  */
-export async function gibberishify(data_: BufferSource | Blob) {
-  const rawKey = globalThis.crypto.getRandomValues(new Uint8Array(32))
-  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12))
+export async function gibberishify(data_: BufferSource) {
+  const key = globalThis.crypto.getRandomValues(new Uint8Array(AES_GCM_KEY_LENGTH))
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(AES_GCM_IV_LENGTH)) // 12-byte IV for AES-GCM
   const ciphertext = await globalThis.crypto.subtle.encrypt(
     { name: 'AES-GCM', iv },
     await globalThis.crypto.subtle.importKey(
-      'raw',
-      rawKey,
-      { name: 'AES-GCM' },
-      false,
-      ['encrypt']
-    ),
-    data_ instanceof Blob ? await data_.arrayBuffer() : data_
+      'raw', key, { name: 'AES-GCM' }, false, ['encrypt']),
+    data_
   )
-  const payload = new Uint8Array(12 + ciphertext.byteLength)
+  const payload = new Uint8Array(AES_GCM_IV_LENGTH + ciphertext.byteLength)
   payload.set(iv, 0)
-  payload.set(new Uint8Array(ciphertext), 12)
-  return { encryptedData: payload, key: rawKey }
+  payload.set(new Uint8Array(ciphertext), AES_GCM_IV_LENGTH)
+  return { encryptedData: payload, key: key }
 }
 
 
@@ -302,17 +321,11 @@ export async function gibberishify(data_: BufferSource | Blob) {
  * @remarks It's highly recommended to only use this function with gibberish produced by {@link gibberishify}.
  */
 export async function degibberishify(gibberish_: Awaited<ReturnType<typeof gibberishify>>): Promise<ArrayBuffer> {
-  const iv = gibberish_.encryptedData.subarray(0, 12)
-  const ciphertext = gibberish_.encryptedData.subarray(12)
+  const iv = gibberish_.encryptedData.subarray(0, AES_GCM_IV_LENGTH)
   return globalThis.crypto.subtle.decrypt(
     { name: 'AES-GCM', iv },
     await globalThis.crypto.subtle.importKey(
-      'raw',
-      gibberish_.key,
-      { name: 'AES-GCM' },
-      false,
-      ['decrypt']
-    ),
-    ciphertext
+      'raw', gibberish_.key, { name: 'AES-GCM' }, false, ['decrypt']),
+    gibberish_.encryptedData.subarray(AES_GCM_IV_LENGTH)
   )
 }

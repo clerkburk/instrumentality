@@ -5,7 +5,31 @@ import * as fp from "node:fs/promises"
 import * as ph from "node:path"
 import * as os from "node:os"
 import { on } from "node:events"
+import * as st from "node:stream"
+import * as sp from "node:stream/promises"
 import * as bs from "./base.ts"
+
+
+
+/**
+ * A map that keeps track of locked roads to prevent concurrent modifications.
+ * 
+ * @key The **absolute** and **normalized** (**resolved**) path of the road that is currently locked.
+ * @value A promise that resolves when the lock on the road is released.
+ * 
+ * @remarks It's generally meant for read-only purposes. It's not advised to modify this map directly if there are built-in mechanisms that do the job for you as well.
+ */
+export const lockedRoads = new Map<string, Promise<void>>()
+
+
+
+/**
+ * The default path separator that is recognized/supported by this module.
+ * 
+ * \\ is intentionally not used as the default separator to maintain consistency across different operating systems. (Windows supports both \\ and /, but / is preferred here.)
+ */
+export const PH_SEP = '/' as const
+export { PH_SEP as PATH_SEPARATOR }
 
 
 
@@ -13,7 +37,7 @@ import * as bs from "./base.ts"
 export class Err extends bs.Err { override name = "Instrumentality-Road-Error" }
 export { Err as RoadError, Err as RdErr }
 /** Alias for the {@link Err} constructor. */
-export function err(...args: ConstructorParameters<typeof Err>): Err { return new Err(...args) }
+export const err = bs.factory(Err)
 /** Represents the primitive/elementary road types in the file system that this module recognizes. */
 export type Primitives = typeof File | typeof Folder | typeof BlockDevice | typeof CharacterDevice | typeof Symlink | typeof Fifo | typeof Socket
 /** Constructor type for a subclass of {@link Road}. */
@@ -61,28 +85,6 @@ export function resolveDirent(dirent_: fs.Dirent): Primitives {
   throw err(`Unknown dirent type for ${dirent_.name}`)
 }
 export { resolveDirent as resDirent }
-
-
-
-/**
- * A map that keeps track of locked roads to prevent concurrent modifications.
- * 
- * @key The **absolute** and **normalized** (**resolved**) path of the road that is currently locked.
- * @value A promise that resolves when the lock on the road is released.
- * 
- * @remarks It's generally meant for read-only purposes. It's not advised to modify this map directly if there are built-in mechanisms that do the job for you as well.
- */
-export const lockedRoads = new Map<string, Promise<void>>()
-
-
-
-/**
- * The default path separator that is recognized/supported by this module.
- * 
- * \\ is intentionally not used as the default separator to maintain consistency across different operating systems. (Windows supports both \\ and /, but / is preferred here.)
- */
-export const PH_SEP = '/' as const
-export { PH_SEP as PATH_SEPARATOR }
 
 
 
@@ -222,10 +224,8 @@ export abstract class Road {
  * @returns A new instance of {@link Road}.
  */
 export async function road(path_: string) { return new (resolveStat((await fp.lstat(path_)).mode))(path_, false) }
-export { road as fac, road as mk, road as factory }
 /** Sync version of {@link road}. */
 export function roadSync(path_: string) { return new (resolveStat((fs.lstatSync(path_).mode)))(path_, false) }
-export { roadSync as facSync, roadSync as mkSync, roadSync as factorySync }
 
 
 
@@ -430,6 +430,121 @@ export abstract class RoadEdit extends Road {
 
 
 
+const GIBBERISH_TAG_LENGTH = 16
+const GIBBERISH_MAX_BYTES = 2 ** 36 - 32
+const GIBBERISH_BUFFER_SIZE = 64 * 1024
+
+
+async function writeGibberishFile(source_: string, target_: string, key_: Buffer, decrypt_: boolean): Promise<void> {
+  const source = await fp.open(source_, 'r')
+  try {
+    const size = (await source.stat()).size
+    const dataSize = decrypt_ ? size - bs.AES_GCM_IV_LENGTH - GIBBERISH_TAG_LENGTH : size
+    if (dataSize < 0 || dataSize > GIBBERISH_MAX_BYTES)
+      throw err('Invalid or oversized AES-GCM file')
+
+    async function readExactly(position_: number, length_: number): Promise<Buffer> {
+      const buffer = Buffer.alloc(length_)
+      let offset = 0
+      while (offset < length_) {
+        const { bytesRead } = await source.read(buffer, offset, length_ - offset, position_ + offset)
+        if (bytesRead === 0) throw err('Unexpected end of input file')
+        offset += bytesRead
+      }
+      return buffer
+    }
+
+    const iv = decrypt_ ? await readExactly(0, bs.AES_GCM_IV_LENGTH) : cr.randomBytes(bs.AES_GCM_IV_LENGTH)
+    const cipher = decrypt_
+      ? cr.createDecipheriv('aes-256-gcm', key_, iv)
+      : cr.createCipheriv('aes-256-gcm', key_, iv)
+    if (cipher instanceof cr.Decipheriv)
+      cipher.setAuthTag(await readExactly(size - GIBBERISH_TAG_LENGTH, GIBBERISH_TAG_LENGTH))
+
+    const tempDir = await fp.mkdtemp(ph.join(ph.dirname(target_), '.instrumentality-'))
+    const tempPath = ph.join(tempDir, 'output')
+    try {
+      const output = await fp.open(tempPath, 'wx', 0o600)
+      try {
+        if (!decrypt_) await output.writeFile(iv)
+        const start = decrypt_ ? bs.AES_GCM_IV_LENGTH : 0
+        const input = dataSize === 0 ? undefined : source.createReadStream({
+          start, end: start + dataSize - 1, highWaterMark: GIBBERISH_BUFFER_SIZE, autoClose: false,
+        })
+        const destination = output.createWriteStream({ autoClose: false })
+        try {
+          await sp.pipeline(input ?? st.Readable.from([]), cipher, destination)
+          if (input && input.bytesRead !== dataSize) throw err('Unexpected end of input file')
+          if (cipher instanceof cr.Cipheriv)
+            await output.writeFile(cipher.getAuthTag())
+        } finally {
+          input?.destroy()
+          destination.destroy()
+        }
+      } finally { await output.close() }
+      await fp.link(tempPath, target_)
+    } finally {
+      await fp.rm(tempPath, { force: true })
+      await fp.rmdir(tempDir)
+    }
+  } finally { await source.close() }
+}
+
+
+function writeGibberishFileSync(source_: string, target_: string, key_: Buffer, decrypt_: boolean): void {
+  const source = fs.openSync(source_, 'r')
+  try {
+    const size = fs.fstatSync(source).size
+    const dataSize = decrypt_ ? size - bs.AES_GCM_IV_LENGTH - GIBBERISH_TAG_LENGTH : size
+    if (dataSize < 0 || dataSize > GIBBERISH_MAX_BYTES)
+      throw err('Invalid or oversized AES-GCM file')
+
+    function readExactly(position_: number, length_: number): Buffer {
+      const buffer = Buffer.alloc(length_)
+      let offset = 0
+      while (offset < length_) {
+        const bytesRead = fs.readSync(source, buffer, offset, length_ - offset, position_ + offset)
+        if (bytesRead === 0) throw err('Unexpected end of input file')
+        offset += bytesRead
+      }
+      return buffer
+    }
+
+    const iv = decrypt_ ? readExactly(0, bs.AES_GCM_IV_LENGTH) : cr.randomBytes(bs.AES_GCM_IV_LENGTH)
+    const cipher = decrypt_
+      ? cr.createDecipheriv('aes-256-gcm', key_, iv)
+      : cr.createCipheriv('aes-256-gcm', key_, iv)
+    if (cipher instanceof cr.Decipheriv)
+      cipher.setAuthTag(readExactly(size - GIBBERISH_TAG_LENGTH, GIBBERISH_TAG_LENGTH))
+
+    const tempDir = fs.mkdtempSync(ph.join(ph.dirname(target_), '.instrumentality-'))
+    const tempPath = ph.join(tempDir, 'output')
+    try {
+      const output = fs.openSync(tempPath, 'wx', 0o600)
+      try {
+        if (!decrypt_) fs.writeFileSync(output, iv)
+        let position = decrypt_ ? bs.AES_GCM_IV_LENGTH : 0
+        let remaining = dataSize
+        while (remaining > 0) {
+          const chunk = readExactly(position, Math.min(remaining, GIBBERISH_BUFFER_SIZE))
+          fs.writeFileSync(output, cipher.update(chunk))
+          position += chunk.length
+          remaining -= chunk.length
+        }
+        fs.writeFileSync(output, cipher.final())
+        if (cipher instanceof cr.Cipheriv)
+          fs.writeFileSync(output, cipher.getAuthTag())
+      } finally { fs.closeSync(output) }
+      fs.linkSync(tempPath, target_)
+    } finally {
+      fs.rmSync(tempPath, { force: true })
+      fs.rmdirSync(tempDir)
+    }
+  } finally { fs.closeSync(source) }
+}
+
+
+
 /** File representation. */
 export class File extends RoadEdit {
   /**
@@ -509,6 +624,33 @@ export class File extends RoadEdit {
   readSync(options_: Parameters<typeof fs.readFileSync>[1]): string
   readSync(options_?: Parameters<typeof fs.readFileSync>[1]): Buffer | string {
     return fs.readFileSync(this.isAt, options_!)
+  }
+
+  /**
+   * Reads a portion of the file starting from the specified offset.
+   * 
+   * @param offset_ The starting position in the file.
+   * @param length_ The number of bytes to read.
+   * @returns A promise that resolves to a `Buffer` containing the read data.
+   */
+  async readFrom(offset_: number, length_: number): Promise<Buffer> {
+    const fd = await fs.promises.open(this.isAt, 'r')
+    try {
+      const buffer = Buffer.alloc(length_)
+      const { bytesRead } = await fd.read(buffer, 0, length_, offset_)
+      return buffer.subarray(0, bytesRead)
+    }
+    finally { await fd.close() }
+  }
+  /** Sync version of {@link readFrom}. */
+  readFromSync(offset_: number, length_: number): Buffer {
+    const fd = fs.openSync(this.isAt, 'r')
+    try {
+      const buffer = Buffer.alloc(length_)
+      const bytesRead = fs.readSync(fd, buffer, 0, length_, offset_)
+      return buffer.subarray(0, bytesRead)
+    }
+    finally { fs.closeSync(fd) }
   }
 
   /**
@@ -617,6 +759,51 @@ export class File extends RoadEdit {
     for (const chunk of this.itBuffSync())
       hash.update(chunk)
     return encoding_ ? hash.digest(encoding_) : hash.digest()
+  }
+
+  /**
+   * Encrypts the file incrementally using AES-256-GCM. The output contains the IV, ciphertext, and authentication tag.
+   *
+   * @param into_ The folder where the encrypted output should be stored.
+   * @param name_ Optional name for the encrypted output file. Defaults to the source name without its extension followed by `.gib`.
+   * @returns The key used for encryption; store it separately from the output.
+   * @remarks The destination must not exist. The destination filesystem must support hard links.
+   */
+  async gibberishify(into_: Folder, name_ = `${this.name}.gib`): Promise<Buffer> {
+    into_.assertWrite()
+    const key = cr.randomBytes(bs.AES_GCM_KEY_LENGTH)
+    await writeGibberishFile(this.isAt, into_.join(nameify(name_)), key, false)
+    return key
+  }
+  /** Sync version of {@link gibberishify}. */
+  gibberishifySync(into_: Folder, name_ = `${this.name}.gib`): Buffer {
+    into_.assertWrite()
+    const key = cr.randomBytes(bs.AES_GCM_KEY_LENGTH)
+    writeGibberishFileSync(this.isAt, into_.join(nameify(name_)), key, false)
+    return key
+  }
+  /**
+   * Decrypts a file that was previously encrypted using {@link gibberishify} or {@link gibberishifySync} and writes the decrypted content to a specified output file.
+   *
+   * @param key_ The AES-GCM key used for decryption.
+   * @param into_ The folder where the decrypted output should be stored.
+   * @param name_ Optional name for the decrypted output file. Defaults to the source name without its extension followed by `.dec`.
+   * @returns A promise that resolves to the decrypted output file.
+   * @remarks The destination must not exist. Plaintext is temporarily stored in the destination directory and is published only after authentication succeeds.
+   * Ensure the destination directory's permissions or ACLs protect temporary plaintext. The filesystem must support hard links.
+   */
+  async degibberishify(key_: Buffer, into_: Folder, name_ = `${this.name}.dec`): Promise<File> {
+    into_.assertWrite()
+    const target = into_.join(nameify(name_))
+    await writeGibberishFile(this.isAt, target, key_, true)
+    return file(target, false)
+  }
+  /** Sync version of {@link degibberishify}. */
+  degibberishifySync(key_: Buffer, into_: Folder, name_ = `${this.name}.dec`): File {
+    into_.assertWrite()
+    const target = into_.join(nameify(name_))
+    writeGibberishFileSync(this.isAt, target, key_, true)
+    return file(target, false)
   }
 
   override async size(): Promise<number> { return (await this.lstat()).size }
@@ -779,7 +966,7 @@ export async function mkFile(...args: Parameters<typeof File.mk>): Promise<File>
 /** Alias for the {@link File.mkSync} function. */
 export function mkFileSync(...args: Parameters<typeof File.mkSync>): File { return File.mkSync(...args) }
 /** Alias for the {@link File} constructor. */
-export function file(...args: ConstructorParameters<typeof File>): File { return new File(...args) }
+export const file = bs.factory(File)
 
 
 
@@ -1038,15 +1225,15 @@ export class Folder extends RoadEdit {
 
 
 /** Alias for the {@link Folder.mk} function. */
-export async function mkFolder(...args: Parameters<typeof Folder.mk>): Promise<Folder> { return Folder.mk(...args) }
+export const mkFolder = Folder.mk
 export { mkFolder as mkDir }
 /** Alias for the {@link Folder.mkSync} function. */
-export function mkFolderSync(...args: Parameters<typeof Folder.mkSync>): Folder { return Folder.mkSync(...args) }
+export const mkFolderSync = Folder.mkSync
 export { mkFolderSync as mkDirSync }
 /** Alias for the {@link Folder} constructor */
-export function folder(...args: ConstructorParameters<typeof Folder>): Folder { return new Folder(...args) }
+export const folder = bs.factory(Folder)
 /** Alias for the {@link Folder} constructor */
-export function dir(...args: ConstructorParameters<typeof Folder>): Folder { return new Folder(...args) }
+export const dir = bs.factory(Folder)
 export { Folder as Dir }
 
 
@@ -1183,13 +1370,13 @@ export { Symlink as SymbolicLink }
 
 
 /** Alias for the {@link Symlink.mk} function. */
-export async function mkSymlink(...args: Parameters<typeof Symlink.mk>): Promise<Symlink> { return Symlink.mk(...args) }
+export const mkSymlink = Symlink.mk
 export { mkSymlink as mkSymbolicLink }
 /** Alias for the {@link Symlink.mkSync} function. */
-export function mkSymlinkSync(...args: Parameters<typeof Symlink.mkSync>): Symlink { return Symlink.mkSync(...args) }
+export const mkSymlinkSync = Symlink.mkSync
 export { mkSymlinkSync as mkSymbolicLinkSync }
 /** Alias for the {@link Symlink} constructor */
-export function symlink(...args: ConstructorParameters<typeof Symlink>): Symlink { return new Symlink(...args) }
+export const symlink = bs.factory(Symlink)
 export { symlink as symbolicLink }
 
 
@@ -1202,7 +1389,7 @@ export class BlockDevice extends Road {
   override isBlockDevice(): this is BlockDevice { return true as const }
 }
 /** Alias for the {@link BlockDevice} constructor */
-export function blockDevice(...args: ConstructorParameters<typeof BlockDevice>): BlockDevice { return new BlockDevice(...args) }
+export const blockDevice = bs.factory(BlockDevice)
 /** Character device representation */
 export class CharacterDevice extends Road {
   async check(throwOnError_: boolean): Promise<boolean> { try { return (await fp.lstat(this.isAt)).isCharacterDevice() } catch (e) { if (throwOnError_) throw e; return false } }
@@ -1211,7 +1398,7 @@ export class CharacterDevice extends Road {
   override isCharacterDevice(): this is CharacterDevice { return true as const }
 }
 /** Alias for the {@link CharacterDevice} constructor */
-export function characterDevice(...args: ConstructorParameters<typeof CharacterDevice>): CharacterDevice { return new CharacterDevice(...args) }
+export const characterDevice = bs.factory(CharacterDevice)
 /** FIFO (named pipe) representation */
 export class Fifo extends Road {
   async check(throwOnError_: boolean): Promise<boolean> { try { return (await fp.lstat(this.isAt)).isFIFO() } catch (e) { if (throwOnError_) throw e; return false } }
@@ -1220,7 +1407,7 @@ export class Fifo extends Road {
   override isFifo(): this is Fifo { return true as const }
 }
 /** Alias for the {@link Fifo} constructor */
-export function fifo(...args: ConstructorParameters<typeof Fifo>): Fifo { return new Fifo(...args) }
+export const fifo = bs.factory(Fifo)
 /** Socket representation */
 export class Socket extends Road {
   async check(throwOnError_: boolean): Promise<boolean> { try { return (await fp.lstat(this.isAt)).isSocket() } catch (e) { if (throwOnError_) throw e; return false } }
@@ -1229,4 +1416,4 @@ export class Socket extends Road {
   override isSocket(): this is Socket { return true as const }
 }
 /** Alias for the {@link Socket} constructor */
-export function socket(...args: ConstructorParameters<typeof Socket>): Socket { return new Socket(...args) }
+export const socket = bs.factory(Socket)
